@@ -1189,6 +1189,33 @@ async function startServer(): Promise<void> {
     res.type('audio/mpeg').send(item.buf);
   });
 
+  // ---------- Guardian SMS alert + scam-number blocklist (real calls) ----------
+  const scamNumbers = new Set<string>();
+  function sendGuardianSms(call: GkCall, from: string): void {
+    const sid = process.env.TWILIO_ACCOUNT_SID;
+    const token = process.env.TWILIO_AUTH_TOKEN;
+    const fromNum = process.env.TWILIO_FROM_NUMBER;
+    const to = (process.env.GUARDIAN_PHONE_NUMBER || '').trim();
+    if (!sid || !token || !fromNum || !to) return;
+    const body =
+      `AegisMind ALERT: Scam call roka gaya. Number: ${from}. Scam score: ${call.score}/100. ` +
+      `Wajah: ${call.flags[0] ?? 'scam pattern'}. Kisi ko OTP/paisa mat dena. Helpline 1930.`;
+    fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Basic ' + Buffer.from(`${sid}:${token}`).toString('base64'),
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({ To: to, From: fromNum, Body: body }).toString(),
+      signal: AbortSignal.timeout(8_000),
+    })
+      .then(async (r) => {
+        if (!r.ok) console.warn(`Guardian SMS failed HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
+        else console.log('Guardian SMS sent.');
+      })
+      .catch((e) => console.warn('Guardian SMS error:', (e as Error).message));
+  }
+
   const twilioBase = (): string => (process.env.PUBLIC_URL || '').replace(/\/$/, '');
 
   const xmlEsc = (s: string): string =>
@@ -1280,6 +1307,15 @@ async function startServer(): Promise<void> {
     gkCalls.set(call.id, call);
     trimGkCalls();
 
+    if (scamNumbers.has(from)) {
+      call.verdict = 'scam';
+      call.score = 100;
+      call.flags = ['Pehle se scam flag kiya hua number'];
+      call.decision = 'rejected';
+      call.summary = 'Known scam number, seedha block kiya gaya.';
+      sendTwiml(res, say('Ye number block hai. Dhanyavaad.') + '<Hangup/>');
+      return;
+    }
     if (userPhone() && trusted.includes(from)) {
       call.verdict = 'safe';
       call.decision = 'connected';
@@ -1307,6 +1343,9 @@ async function startServer(): Promise<void> {
 
     if (call.verdict === 'scam') {
       call.decision = 'rejected';
+      const fromNum = String((req.body as Record<string, string>).From || 'Unknown');
+      if (fromNum !== 'Unknown') scamNumbers.add(fromNum);
+      sendGuardianSms(call, fromNum);
       const bye = 'Main is call ko aage nahi badha sakta. Dhanyavaad.';
       call.messages.push({ role: 'ai', text: bye, at: new Date().toISOString() });
       sendTwiml(res, (await sayVoice(bye)) + '<Hangup/>');
@@ -1410,6 +1449,7 @@ async function startServer(): Promise<void> {
     res.json({
       ok: true,
       twilioConfigured: Boolean(process.env.TWILIO_AUTH_TOKEN && process.env.PUBLIC_URL && process.env.USER_PHONE_NUMBER),
+      guardianSmsConfigured: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_FROM_NUMBER && process.env.GUARDIAN_PHONE_NUMBER),
       elevenLabsConfigured: Boolean(process.env.ELEVENLABS_API_KEY),
       geminiConfigured: Boolean(
         process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
