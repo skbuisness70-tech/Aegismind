@@ -1311,11 +1311,60 @@ async function startServer(): Promise<void> {
     sendTwiml(res, '<Hangup/>');
   });
 
+  // ---------- ElevenLabs text-to-speech proxy (API key stays on the server) ----------
+  const ttsBucket = new Map<string, { count: number; resetAt: number }>();
+  const TtsSchema = z.object({ text: z.string().trim().min(1).max(300) }).strict();
+
+  app.post('/api/tts', async (req, res) => {
+    const key = process.env.ELEVENLABS_API_KEY;
+    if (!key) {
+      res.status(503).json({ error: 'ElevenLabs not configured.' });
+      return;
+    }
+    // Tighter per-IP cap (30/min) so strangers cannot burn your ElevenLabs credits
+    const ip = req.ip || 'local';
+    const now = Date.now();
+    const b = ttsBucket.get(ip);
+    if (!b || now > b.resetAt) ttsBucket.set(ip, { count: 1, resetAt: now + 60_000 });
+    else if (++b.count > 30) {
+      res.status(429).json({ error: 'TTS rate limit.' });
+      return;
+    }
+    const parsed = TtsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid text (1-300 chars).' });
+      return;
+    }
+    const voice = process.env.ELEVENLABS_VOICE_ID || '21m00Tcm4TlvDq8ikWAM';
+    const model = process.env.ELEVENLABS_MODEL || 'eleven_flash_v2_5';
+    try {
+      const r = await fetch(
+        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_64`,
+        {
+          method: 'POST',
+          headers: { 'xi-api-key': key, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
+          body: JSON.stringify({ text: parsed.data.text, model_id: model }),
+          signal: AbortSignal.timeout(10_000),
+        }
+      );
+      if (!r.ok) {
+        console.warn(`ElevenLabs returned HTTP ${r.status}`);
+        res.status(502).json({ error: `TTS failed (${r.status})` });
+        return;
+      }
+      res.type('audio/mpeg').send(Buffer.from(await r.arrayBuffer()));
+    } catch (err) {
+      console.warn('ElevenLabs call failed:', (err as Error).message);
+      res.status(502).json({ error: 'TTS unavailable.' });
+    }
+  });
+
   // ---------- AI Gatekeeper routes ----------
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
       twilioConfigured: Boolean(process.env.TWILIO_AUTH_TOKEN && process.env.PUBLIC_URL && process.env.USER_PHONE_NUMBER),
+      elevenLabsConfigured: Boolean(process.env.ELEVENLABS_API_KEY),
       geminiConfigured: Boolean(
         process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
       ),
