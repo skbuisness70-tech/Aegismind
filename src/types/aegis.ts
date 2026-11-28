@@ -1,6 +1,6 @@
 export type RiskTier = 'low' | 'medium' | 'high';
 
-export type WorkspaceView = 'workbench' | 'vault' | 'ledger' | 'policy';
+export type WorkspaceView = 'workbench' | 'gatekeeper' | 'vault' | 'ledger' | 'policy';
 
 export type TransactionOutcome =
   | 'completed'
