@@ -1152,6 +1152,43 @@ async function startServer(): Promise<void> {
   // Flow: caller -> Twilio number -> /voice (AI greets) -> /gather loop (speech -> score -> AI reply)
   //       safe  -> <Dial> user's phone with a whisper (press 1 to accept)
   //       scam  -> AI politely ends the call
+  // ---------- ElevenLabs for phone calls: synth -> short-lived public mp3 -> <Play> ----------
+  const audioCache = new Map<string, { buf: Buffer; exp: number }>();
+  async function elevenSynth(text: string): Promise<Buffer | null> {
+    const key = process.env.ELEVENLABS_API_KEY;
+    if (!key) return null;
+    const voice = process.env.ELEVENLABS_VOICE_ID || '21m00Tcm4TlvDq8ikWAM';
+    const model = process.env.ELEVENLABS_MODEL || 'eleven_flash_v2_5';
+    try {
+      const r = await fetch(
+        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_64`,
+        {
+          method: 'POST',
+          headers: { 'xi-api-key': key, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
+          body: JSON.stringify({ text: text.slice(0, 300), model_id: model }),
+          signal: AbortSignal.timeout(6_000),
+        }
+      );
+      if (!r.ok) {
+        console.warn(`ElevenLabs (phone) HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
+        return null;
+      }
+      return Buffer.from(await r.arrayBuffer());
+    } catch (err) {
+      console.warn('ElevenLabs (phone) failed:', (err as Error).message);
+      return null;
+    }
+  }
+
+  app.get('/api/audio/:id.mp3', (req, res) => {
+    const item = audioCache.get(req.params.id);
+    if (!item || item.exp < Date.now()) {
+      res.status(404).end();
+      return;
+    }
+    res.type('audio/mpeg').send(item.buf);
+  });
+
   const twilioBase = (): string => (process.env.PUBLIC_URL || '').replace(/\/$/, '');
 
   const xmlEsc = (s: string): string =>
@@ -1166,8 +1203,17 @@ async function startServer(): Promise<void> {
   const say = (text: string): string =>
     `<Say language="hi-IN" voice="Polly.Aditi">${xmlEsc(text)}</Say>`;
 
-  const gather = (callId: string, prompt: string): string =>
-    `<Gather input="speech" language="hi-IN" speechTimeout="auto" timeout="6" method="POST" action="${twilioBase()}/api/twilio/gather?cid=${callId}">${say(prompt)}</Gather>` +
+  const sayVoice = async (text: string): Promise<string> => {
+    for (const [k, v] of audioCache) if (v.exp < Date.now()) audioCache.delete(k);
+    const buf = await elevenSynth(text);
+    if (!buf) return say(text);
+    const id = crypto.randomUUID();
+    audioCache.set(id, { buf, exp: Date.now() + 5 * 60_000 });
+    return `<Play>${twilioBase()}/api/audio/${id}.mp3</Play>`;
+  };
+
+  const gather = async (callId: string, prompt: string): Promise<string> =>
+    `<Gather input="speech" language="hi-IN" speechTimeout="auto" timeout="6" method="POST" action="${twilioBase()}/api/twilio/gather?cid=${callId}">${await sayVoice(prompt)}</Gather>` +
     say('Koi awaaz nahi suni gayi. Dhanyavaad.') +
     '<Hangup/>';
 
@@ -1207,11 +1253,11 @@ async function startServer(): Promise<void> {
 
   const userPhone = (): string => (process.env.USER_PHONE_NUMBER || '').trim();
 
-  const dialUser = (call: GkCall, intro: string): string =>
-    say(intro) +
+  const dialUser = async (call: GkCall, intro: string): Promise<string> =>
+    (await sayVoice(intro)) +
     `<Dial answerOnBridge="true" timeout="25"><Number url="${twilioBase()}/api/twilio/whisper?cid=${call.id}">${xmlEsc(userPhone())}</Number></Dial>`;
 
-  app.post('/api/twilio/voice', twilioGuard, (req, res) => {
+  app.post('/api/twilio/voice', twilioGuard, async (req, res) => {
     const from = String((req.body as Record<string, string>).From || 'Unknown');
     const masked = from.length > 4 ? `${from.slice(0, 3)}••••${from.slice(-3)}` : from;
     const trusted = (process.env.TRUSTED_NUMBERS || '')
@@ -1241,7 +1287,7 @@ async function startServer(): Promise<void> {
       sendTwiml(res, `<Dial answerOnBridge="true" timeout="25">${xmlEsc(userPhone())}</Dial>`);
       return;
     }
-    sendTwiml(res, gather(call.id, GK_GREETING));
+    sendTwiml(res, await gather(call.id, GK_GREETING));
   });
 
   app.post('/api/twilio/gather', twilioGuard, async (req, res) => {
@@ -1252,7 +1298,7 @@ async function startServer(): Promise<void> {
     }
     const speech = String((req.body as Record<string, string>).SpeechResult || '').trim().slice(0, 500);
     if (!speech) {
-      sendTwiml(res, gather(call.id, 'Mujhe aapki awaaz saaf nahi mili. Kripya dobara bataiye.'));
+      sendTwiml(res, await gather(call.id, 'Mujhe aapki awaaz saaf nahi mili. Kripya dobara bataiye.'));
       return;
     }
     call.messages.push({ role: 'caller', text: speech, at: new Date().toISOString() });
@@ -1263,7 +1309,7 @@ async function startServer(): Promise<void> {
       call.decision = 'rejected';
       const bye = 'Main is call ko aage nahi badha sakta. Dhanyavaad.';
       call.messages.push({ role: 'ai', text: bye, at: new Date().toISOString() });
-      sendTwiml(res, say(bye) + '<Hangup/>');
+      sendTwiml(res, (await sayVoice(bye)) + '<Hangup/>');
       return;
     }
     if (call.verdict === 'safe' || turns >= 4) {
@@ -1277,12 +1323,12 @@ async function startServer(): Promise<void> {
       call.decision = 'connected';
       const msg = 'Ek minute, main aapko connect kar raha hoon.';
       call.messages.push({ role: 'ai', text: msg, at: new Date().toISOString() });
-      sendTwiml(res, dialUser(call, msg));
+      sendTwiml(res, await dialUser(call, msg));
       return;
     }
     const reply = await generateGkReply(call);
     call.messages.push({ role: 'ai', text: reply.text, at: new Date().toISOString() });
-    sendTwiml(res, gather(call.id, reply.text));
+    sendTwiml(res, await gather(call.id, reply.text));
   });
 
   // Whisper: played to the USER (not the caller) before the call is bridged.
