@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: aegismind
+    runtime: node
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: AEGIS_HMAC_SECRET
+        generateValue: true
+      - key: PUBLIC_URL
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: USER_PHONE_NUMBER
+        sync: false
