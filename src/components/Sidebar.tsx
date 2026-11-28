@@ -2,6 +2,7 @@ import {
   Activity,
   FileCheck2,
   Lock,
+  PhoneCall,
   Shield,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -27,6 +28,12 @@ const NAV_ITEMS: Array<{
     label: 'Live Workbench',
     description: 'Simulator & CRS stream',
     icon: Activity,
+  },
+  {
+    id: 'gatekeeper',
+    label: 'AI Gatekeeper',
+    description: 'Call screening & scam alert',
+    icon: PhoneCall,
   },
   {
     id: 'vault',

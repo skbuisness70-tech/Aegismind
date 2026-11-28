@@ -9,6 +9,7 @@ interface TopBarProps {
 }
 
 const VIEW_LABELS: Record<WorkspaceView, string> = {
+  gatekeeper: 'AI Gatekeeper',
   workbench: 'Live Workbench',
   vault: 'Privacy & Encryption Vault',
   ledger: 'Tamper-Evident Audit Ledger',
