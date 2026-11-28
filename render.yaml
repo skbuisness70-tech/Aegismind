@@ -2,17 +2,26 @@ services:
   - type: web
     name: aegismind
     runtime: node
-    buildCommand: npm install --include=dev && npm run build
+    plan: free
+    buildCommand: npm install --legacy-peer-deps --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
-      - key: GEMINI_API_KEY
-        sync: false
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
       - key: AEGIS_HMAC_SECRET
         generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
       - key: PUBLIC_URL
         sync: false
       - key: TWILIO_AUTH_TOKEN
         sync: false
       - key: USER_PHONE_NUMBER
+        sync: false
+      - key: TRUSTED_NUMBERS
+        sync: false
+      - key: ELEVENLABS_API_KEY
         sync: false
