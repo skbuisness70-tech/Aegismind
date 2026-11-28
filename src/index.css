@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Playfair Display", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-obsidian-950: #101018;
+  --color-obsidian-900: #14141d;
+  --color-obsidian-850: #191924;
+  --color-obsidian-800: #1d1d29;
+  --color-obsidian-700: #252535;
+  --color-obsidian-600: #313146;
+
+  --color-rose-brand: #e06d9e;
+  --color-rose-deep: #be185d;
+  --color-rose-soft: #f3a6c6;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #14141d;
+    color: #f4f4f8;
+    letter-spacing: 0.01em;
+  }
+
+  h1,
+  h2,
+  .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Subtle custom dark scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #14141d;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2e2e42;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #43435e;
+}
+
+/* Compositor-only danger pulse overlay for high-risk CRS threshold breaches */
+@keyframes aegis-danger-pulse {
+  0%,
+  100% {
+    opacity: var(--danger-min-opacity, 0.28);
+  }
+  50% {
+    opacity: var(--danger-max-opacity, 0.78);
+  }
+}
+
+.workbench-danger-aura {
+  box-shadow:
+    inset 0 0 0 1px rgba(220, 38, 38, 0.62),
+    inset 0 0 48px rgba(220, 38, 38, 0.2),
+    0 0 36px rgba(220, 38, 38, 0.16);
+  animation: aegis-danger-pulse var(--danger-pulse-duration, 2.2s) cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  will-change: opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "AegisMind",
+  "description": "Cognitive-Behavioral Anti-Coercion Shield with real-time Coercion Risk Score analytics, live UPI payment simulator, AES-256-GCM privacy vault, and tamper-evident audit ledger.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
