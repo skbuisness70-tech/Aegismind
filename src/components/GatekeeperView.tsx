@@ -145,17 +145,58 @@ export function GatekeeperView({ onFlagChange, onOpenWorkbench }: GatekeeperView
     }
   }, [phoneCall]);
 
-  useEffect(() => () => recogRef.current?.stop?.(), []);
+  useEffect(
+    () => () => {
+      voiceRef.current = false;
+      recogRef.current?.abort?.();
+      window.speechSynthesis?.cancel();
+    },
+    []
+  );
 
-  const speak = (msg: string) => {
-    if (!speakAi || !('speechSynthesis' in window)) return;
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(msg);
-    u.lang = 'hi-IN';
-    window.speechSynthesis.speak(u);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  // Speaks via ElevenLabs (/api/tts); falls back to the browser voice. Resolves when speech ends.
+  const speak = (msg: string, force = false): Promise<void> => {
+    if (!force && !speakAi) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const fallback = () => {
+        if (!('speechSynthesis' in window)) return resolve();
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(msg);
+        u.lang = 'hi-IN';
+        u.onend = () => resolve();
+        u.onerror = () => resolve();
+        window.speechSynthesis.speak(u);
+      };
+      fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: msg }),
+      })
+        .then((r) => {
+          if (!r.ok) throw new Error('tts');
+          return r.blob();
+        })
+        .then((blob) => {
+          const url = URL.createObjectURL(blob);
+          const a = new Audio(url);
+          audioRef.current = a;
+          a.onended = () => {
+            URL.revokeObjectURL(url);
+            resolve();
+          };
+          a.onerror = () => {
+            URL.revokeObjectURL(url);
+            fallback();
+          };
+          void a.play().catch(fallback);
+        })
+        .catch(fallback);
+    });
   };
 
-  const startCall = async (label: string) => {
+  const startCall = async (label: string, silent = false): Promise<GkCall | null> => {
     setBusy(true);
     setError('');
     try {
@@ -164,49 +205,158 @@ export function GatekeeperView({ onFlagChange, onOpenWorkbench }: GatekeeperView
       setLineIdx(0);
       setGeminiUsed(null);
       alertedRef.current = '';
-      speak(data.call.messages[0].text);
+      if (!silent) void speak(data.call.messages[0].text);
+      return data.call;
     } catch (e) {
       setError((e as Error).message);
+      return null;
     } finally {
       setBusy(false);
     }
   };
 
-  const sendTurn = async (line: string) => {
-    if (!call || !line.trim() || busy) return;
+  const sendTurn = async (
+    line: string,
+    silent = false
+  ): Promise<{ call: GkCall; aiText: string } | null> => {
+    if (!call || !line.trim() || busy) return null;
+    return sendTurnFor(call.id, line, silent);
+  };
+
+  const sendTurnFor = async (
+    callId: string,
+    line: string,
+    silent = false
+  ): Promise<{ call: GkCall; aiText: string } | null> => {
     setBusy(true);
     setError('');
     try {
       const data = await gk<{ call: GkCall; geminiUsed: boolean }>(
-        `/api/gatekeeper/${call.id}/turn`,
+        `/api/gatekeeper/${callId}/turn`,
         { text: line.trim() }
       );
       setCall(data.call);
       setGeminiUsed(data.geminiUsed);
       setText('');
-      const aiMsg = data.call.messages[data.call.messages.length - 1];
-      speak(aiMsg.text);
+      const aiText = data.call.messages[data.call.messages.length - 1].text;
+      if (!silent) void speak(aiText);
       if (data.call.verdict === 'scam' && alertedRef.current !== data.call.id) {
         alertedRef.current = data.call.id;
         void notify('⚠️ Scam call detected', data.call.summary);
       }
+      return { call: data.call, aiText };
     } catch (e) {
       setError((e as Error).message);
+      return null;
     } finally {
       setBusy(false);
     }
   };
 
-  const decide = async (decision: Decision) => {
-    if (!call) return;
+  const decide = async (decision: Decision, idOverride?: string) => {
+    const id = idOverride ?? call?.id;
+    if (!id) return;
     try {
-      const data = await gk<{ call: GkCall }>(`/api/gatekeeper/${call.id}/decision`, { decision });
+      const data = await gk<{ call: GkCall }>(`/api/gatekeeper/${id}/decision`, { decision });
       setCall(data.call);
       window.speechSynthesis?.cancel();
       void loadHistory();
     } catch (e) {
       setError((e as Error).message);
     }
+  };
+
+  // ---------- Hands-free Voice Call mode ----------
+  const voiceRef = useRef(false);
+  const [voiceMode, setVoiceMode] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState('');
+
+  const getSpeechRecognition = () =>
+    (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+  const listenOnce = (): Promise<string | null> =>
+    new Promise((resolve) => {
+      const SR = getSpeechRecognition();
+      if (!SR) return resolve(null);
+      const r = new SR();
+      r.lang = 'hi-IN';
+      r.interimResults = false;
+      r.maxAlternatives = 1;
+      let got: string | null = null;
+      r.onresult = (ev: any) => {
+        got = (ev.results?.[0]?.[0]?.transcript as string | undefined) ?? null;
+      };
+      r.onerror = () => {};
+      r.onend = () => {
+        recogRef.current = null;
+        resolve(got);
+      };
+      recogRef.current = r;
+      try {
+        r.start();
+      } catch {
+        resolve(null);
+      }
+    });
+
+  const stopVoice = () => {
+    voiceRef.current = false;
+    setVoiceMode(false);
+    setVoiceStatus('');
+    recogRef.current?.abort?.();
+    const a = audioRef.current;
+    if (a) {
+      a.pause();
+      a.dispatchEvent(new Event('ended'));
+    }
+    window.speechSynthesis?.cancel();
+  };
+
+  const startVoiceCall = async () => {
+    if (!getSpeechRecognition()) {
+      setError('Voice Call ke liye Chrome (mic support) chahiye. Text mode use karein.');
+      return;
+    }
+    voiceRef.current = true;
+    setVoiceMode(true);
+    setError('');
+    const started = await startCall(script.label, true);
+    if (!started) {
+      stopVoice();
+      return;
+    }
+    const callId = started.id;
+    setVoiceStatus('AI bol raha hai…');
+    await speak(started.messages[0].text, true);
+    let silence = 0;
+    let turns = 0;
+    while (voiceRef.current && turns < 6) {
+      setVoiceStatus('Aap boliye… 🎙️');
+      const heard = await listenOnce();
+      if (!voiceRef.current) break;
+      if (!heard) {
+        if (++silence >= 3) break;
+        continue;
+      }
+      silence = 0;
+      turns++;
+      setVoiceStatus('AI soch raha hai…');
+      const res = await sendTurnFor(callId, heard, true);
+      if (!res || !voiceRef.current) break;
+      setVoiceStatus('AI bol raha hai…');
+      if (res.call.verdict === 'scam') {
+        await speak('Ye call scam jaisi lag rahi hai, isliye main ise aage nahi badha raha. Dhanyavaad.', true);
+        await decide('rejected', callId);
+        break;
+      }
+      if (res.call.verdict === 'safe') {
+        await speak('Ek minute, main aapko connect kar raha hoon.', true);
+        await decide('connected', callId);
+        break;
+      }
+      await speak(res.aiText, true);
+    }
+    stopVoice();
   };
 
   const toggleMic = () => {
@@ -312,6 +462,13 @@ export function GatekeeperView({ onFlagChange, onOpenWorkbench }: GatekeeperView
               >
                 {busy ? 'Connecting…' : 'Call aayi — AI Gatekeeper utha le'}
               </button>
+              <button
+                disabled={busy || voiceMode}
+                onClick={() => void startVoiceCall()}
+                className="w-full rounded-md border border-[#E06D9E] text-[#E06D9E] py-2.5 text-sm font-semibold disabled:opacity-50"
+              >
+                🎙️ Hands-free Voice Call (bolkar baat karein)
+              </button>
               <div className="text-xs text-[#8A8AA3] flex items-center gap-2">
                 <Bell className="w-3.5 h-3.5" aria-hidden="true" />
                 {notifPerm === 'granted' ? (
@@ -337,6 +494,15 @@ export function GatekeeperView({ onFlagChange, onOpenWorkbench }: GatekeeperView
                 <input type="checkbox" checked={speakAi} onChange={(e) => setSpeakAi(e.target.checked)} />
                 AI voice
               </label>
+            </div>
+          )}
+
+          {voiceMode && (
+            <div className="rounded-lg border border-[#E06D9E] bg-[#E06D9E]/10 px-3 py-2 flex items-center justify-between text-sm">
+              <span>📞 Voice call live · {voiceStatus}</span>
+              <button onClick={stopVoice} className="rounded-md bg-[#F43F5E] text-white px-3 py-1 text-xs">
+                Call kaatein
+              </button>
             </div>
           )}
 
