@@ -31,6 +31,7 @@ import { LiveAnalyticsPanel } from './components/LiveAnalyticsPanel';
 import { PrivacyVaultView } from './components/PrivacyVaultView';
 import { AuditLedgerView } from './components/AuditLedgerView';
 import { PolicyTuningView } from './components/PolicyTuningView';
+import { GatekeeperView } from './components/GatekeeperView';
 import { BaselineCalibrationModal } from './components/BaselineCalibrationModal';
 import { CrsSparkline, CrsTrendIndicator } from './components/CrsSparkline';
 
@@ -88,6 +89,7 @@ export default function App() {
   const [activeUnknownCall, setActiveUnknownCall] = useState(
     SCENARIO_PRESETS[0].activeUnknownCall
   );
+  const [gatekeeperFlagged, setGatekeeperFlagged] = useState(false);
   const [newPayeeFlag, setNewPayeeFlag] = useState(SCENARIO_PRESETS[0].newPayeeFlag);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [committedEntry, setCommittedEntry] = useState<AuditLogEntry | null>(null);
@@ -117,7 +119,7 @@ export default function App() {
   } = useBehavioralTelemetry({
     consent,
     activeScenario,
-    activeUnknownCall,
+    activeUnknownCall: activeUnknownCall || gatekeeperFlagged,
     newPayeeFlag,
     amountInr: numericAmount,
   });
@@ -191,7 +193,7 @@ export default function App() {
     evaluateNow();
     const timer = window.setInterval(evaluateNow, 850);
     return () => window.clearInterval(timer);
-  }, [evaluateNow, activeScenario.id, activeUnknownCall, newPayeeFlag, consent, policy]);
+  }, [evaluateNow, activeScenario.id, activeUnknownCall, gatekeeperFlagged, newPayeeFlag, consent, policy]);
 
   const handleSelectScenario = (preset: ScenarioPreset) => {
     setActiveScenario(preset);
@@ -577,6 +579,13 @@ export default function App() {
                 </div>
               </section>
             </div>
+          )}
+
+          {activeView === 'gatekeeper' && (
+            <GatekeeperView
+              onFlagChange={setGatekeeperFlagged}
+              onOpenWorkbench={() => setActiveView('workbench')}
+            />
           )}
 
           {activeView === 'vault' && (
